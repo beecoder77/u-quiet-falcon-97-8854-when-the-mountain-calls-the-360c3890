@@ -22,7 +22,7 @@ export const GEAR = {
     gate: 'dark', use: null,
   },
   salt: {
-    id: 'salt', glyph: 's', name: 'SALT POUCH',
+    id: 'salt', glyph: 'S', name: 'SALT POUCH', // capital: 's' is the Cold Shade
     short: 'curse ward: shades cannot chill you; breaks curses',
     gate: 'curse', use: 'ward the ground: shades flee, curse breaks',
   },

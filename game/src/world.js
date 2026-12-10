@@ -134,6 +134,49 @@ function makeRegion(rng, idx) {
   return region;
 }
 
+// NO SOFT-LOCKS, EVER. Scatter (rock pillars, chasms) and the return
+// storm (avalanche) can seal a pocket — worst case the avalanche
+// entombs the player beside the quest. This finds the cheapest route
+// a gearless player could walk (8-dir, gates/chasms impassable) and,
+// only if that route must cross blocked tiles, clears exactly those
+// tiles to rubble (,). A region that is already open is untouched.
+export function ensureRoute(region, from, to) {
+  const costOf = (x, y) => {
+    const ch = tileAt(region, x, y);
+    if (ch === '+') return 100; // never clear a labelled gate
+    return '#^%O'.includes(ch) ? 4 : 0;
+  };
+  const key = (x, y) => `${x},${y}`;
+  const dist = new Map([[key(from.x, from.y), 0]]);
+  const prev = new Map();
+  const open = [[0, from.x, from.y]];
+  while (open.length) {
+    let bi = 0;
+    for (let i = 1; i < open.length; i++) if (open[i][0] < open[bi][0]) bi = i;
+    const [d, x, y] = open.splice(bi, 1)[0];
+    if (d > (dist.get(key(x, y)) ?? Infinity)) continue;
+    if (x === to.x && y === to.y) break;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      const nd = d + costOf(nx, ny);
+      if (nd < (dist.get(key(nx, ny)) ?? Infinity)) {
+        dist.set(key(nx, ny), nd);
+        prev.set(key(nx, ny), [x, y]);
+        open.push([nd, nx, ny]);
+      }
+    }
+  }
+  if (!dist.has(key(to.x, to.y))) return;
+  let cur = [to.x, to.y];
+  while (cur) {
+    const [x, y] = cur;
+    if ('#^%O'.includes(tileAt(region, x, y))) setTile(region, x, y, ',');
+    cur = prev.get(key(x, y));
+  }
+}
+
 function spawnFoe(rng, region, type, taken, zone) {
   const p = freeTile(rng, region, zone || { x0: 8, x1: 24, y0: 2, y1: 11 }, taken);
   const foe = {
@@ -153,18 +196,22 @@ export function newGame(seed) {
   const questRegion = rng.chance(0.5) ? 7 : 8;
   const qr = regions[questRegion];
   const takenQ = new Set();
+  let questTile;
   if (questType === 'relic') {
     const p = freeTile(rng, qr, { x0: 22, x1: 25, y0: 3, y1: 5 }, takenQ);
     setTile(qr, p.x, p.y, '!');
+    questTile = p;
     spawnFoe(rng, qr, 'lynx', takenQ, { x0: 18, x1: 23, y0: 2, y1: 11 });
   } else if (questType === 'curse') {
     const p = freeTile(rng, qr, { x0: 22, x1: 25, y0: 3, y1: 5 }, takenQ);
     setTile(qr, p.x, p.y, '&');
+    questTile = p;
     qr.idolHp = 6;
     spawnFoe(rng, qr, 'shade', takenQ, { x0: 18, x1: 23, y0: 2, y1: 11 });
     spawnFoe(rng, qr, 'shade', takenQ, { x0: 16, x1: 22, y0: 8, y1: 11 });
   } else {
-    spawnFoe(rng, qr, 'beast', takenQ, { x0: 21, x1: 24, y0: 3, y1: 5 });
+    const beast = spawnFoe(rng, qr, 'beast', takenQ, { x0: 21, x1: 24, y0: 3, y1: 5 });
+    questTile = { x: beast.x, y: beast.y };
   }
 
   // Three labelled gear gates, sealing the HIGH lane of regions 2, 4, 6.
@@ -210,6 +257,16 @@ export function newGame(seed) {
     if (i >= 6 && rng.chance(0.7)) spawnFoe(rng, region, rng.pick(['wolf', 'shade']), taken);
   });
 
+  // Guarantee the promise: with NO gear at all, every region can be
+  // crossed west<->east, the quest can be reached, and every gear
+  // piece can be reached (so 3-of-7 is a choice, never a lock).
+  for (const region of regions) {
+    ensureRoute(region, { x: 1, y: 6 }, { x: 26, y: 6 });
+    for (const item of region.items)
+      ensureRoute(region, { x: 1, y: 6 }, { x: item.x, y: item.y });
+  }
+  ensureRoute(qr, { x: 1, y: 6 }, questTile);
+
   const clueGear = questType === 'curse' ? ' Salt breaks it clean.'
     : questType === 'beast' ? ' A brass bell drives it; so does a long fall.'
     : ' Its guardian watches the high lane.';
@@ -245,13 +302,18 @@ export function mutateReturn(state) {
   for (const region of state.regions) {
     region.wind = -region.wind;
     region.changed = [`wind reversed ${region.wind > 0 ? 'EAST →' : '← WEST'}`];
-    // Avalanche seals a stretch of the high lane (never the player's tile).
+    // Avalanche seals a stretch of the high lane — never on the player
+    // or beside them (that entombs the run), never burying gear or foes.
     const ax = rng.int(17, 20);
     for (let x = ax; x <= ax + 2; x++)
       for (let y = 2; y <= 5; y++) {
         const ch = tileAt(region, x, y);
+        const nearPlayer = region.idx === state.regionIdx &&
+          Math.abs(state.player.x - x) <= 1 && Math.abs(state.player.y - y) <= 1;
+        const occupied = region.items.some((it) => it.x === x && it.y === y) ||
+          region.foes.some((f) => f.hp > 0 && f.x === x && f.y === y);
         if (ch !== '>' && ch !== '<' && ch !== 'H' && ch !== '!' && ch !== '&' &&
-            !(region.idx === state.regionIdx && state.player.x === x && state.player.y === y))
+            !nearPlayer && !occupied)
           setTile(region, x, y, '%');
       }
     region.changed.push('avalanche % seals high lane');
@@ -278,6 +340,13 @@ export function mutateReturn(state) {
       region.changed.push('new foe prowls');
     }
   }
+  // The changed pass must still be crossable home with no gear, and
+  // the player must be able to walk out of wherever the storm caught
+  // them — the return is a harder price, never a sealed tomb.
+  for (const region of state.regions)
+    ensureRoute(region, { x: 1, y: 6 }, { x: 26, y: 6 });
+  ensureRoute(state.regions[state.regionIdx],
+    { x: state.player.x, y: state.player.y }, { x: 1, y: 6 });
   state.log.push('Storm. Avalanche. Meltwater. THE PASS HAS CHANGED.');
   state.log.push('Home is west, region 1 (H). The mountain charges twice.');
 }

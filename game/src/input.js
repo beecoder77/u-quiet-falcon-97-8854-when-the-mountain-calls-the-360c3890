@@ -27,7 +27,7 @@ export function bindInput(getState, onChange, onNewSeed) {
       performAction(state, ACTIONS[key]);
       onChange();
     } else if (key === 'g' || key === 'G') {
-      pickupGear(state);
+      pickupGear(state, key === 'G'); // g chooses what to leave, G confirms
       onChange();
     }
   });

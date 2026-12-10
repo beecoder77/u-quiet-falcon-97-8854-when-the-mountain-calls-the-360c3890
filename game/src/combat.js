@@ -26,12 +26,73 @@ function behindTile(state, foe) {
 function shoveOutcome(state, foe) {
   const r = region(state), b = behindTile(state, foe);
   const ch = tileAt(r, b.x, b.y);
+  const occupant = foeAt(state, b.x, b.y);
+  if (occupant && occupant !== foe)
+    return { text: `into the ${FOES[occupant.type].name} behind it: crash, 2 dmg, stunned 1`, kind: 'rock' };
   if (ch === ',') return { text: 'into SCREE (,): stunned 2 turns, no counter', kind: 'scree' };
   if (ch === '=') return { text: 'onto ICE (=): slides and falls, stunned 1', kind: 'ice' };
   if (ch === '~') return { text: 'into MELTWATER (~): 3 dmg, stunned 1', kind: 'water' };
   if (ch === 'O') return { text: 'into the CHASM (O): it falls. Gone.', kind: 'chasm' };
-  if ('#^%+'.includes(ch)) return { text: 'into ROCK: 2 dmg, stunned 1', kind: 'rock' };
+  if ('#^%+><H!&'.includes(ch)) return { text: 'into ROCK: 2 dmg, stunned 1', kind: 'rock' };
   return { text: 'back 1 tile: its telegraphed blow now misses', kind: 'push' };
+}
+
+// Everything that will land on you if you stay on this tile — EVERY
+// foe's telegraphed hit, plus shade chill (+2 cold, no HP). The bar
+// must quote the whole reply, not just the nearest foe's share.
+function incoming(state, excludeFoe = null) {
+  const p = state.player, r = region(state);
+  let hp = 0, bracedHp = 0, chill = 0, sources = 0;
+  for (const foe of r.foes) {
+    if (foe.hp <= 0 || foe === excludeFoe || !foe.intent) continue;
+    const it = foe.intent;
+    if (it.dmg > 0 && it.x === p.x && it.y === p.y) {
+      hp += it.dmg; bracedHp += Math.floor(it.dmg / 2); sources++;
+    } else if (it.kind === 'chill' && !carries(state, 'salt') &&
+        Math.abs(foe.x - p.x) + Math.abs(foe.y - p.y) <= 3) {
+      chill += 2; sources++;
+    }
+  }
+  return { hp, bracedHp, chill, sources };
+}
+
+function replyText(inc) {
+  const parts = [];
+  if (inc.hp > 0)
+    parts.push(inc.sources > 1 && inc.chill === 0
+      ? `telegraphed hits land: -${inc.hp} HP total`
+      : `its telegraphed hit lands: -${inc.hp} HP`);
+  if (inc.chill > 0) parts.push(`shade chill lands: +${inc.chill} cold`);
+  return parts.length ? parts.join(' · ') : 'no hit telegraphed on you';
+}
+
+// A thrown stone needs a clear line: rock, peaks, avalanche and gates
+// block it. Target = nearest foe within 4 tiles you can actually see.
+function lineClear(state, foe) {
+  const p = state.player, r = region(state);
+  let x = p.x, y = p.y;
+  const dx = Math.abs(foe.x - x), dy = Math.abs(foe.y - y);
+  const sx = Math.sign(foe.x - x), sy = Math.sign(foe.y - y);
+  let err = dx - dy, guard = 0;
+  while ((x !== foe.x || y !== foe.y) && guard++ < 12) {
+    const e2 = 2 * err;
+    if (e2 > -dy) { err -= dy; x += sx; }
+    if (e2 < dx) { err += dx; y += sy; }
+    if (x === foe.x && y === foe.y) break;
+    if ('#^%+'.includes(tileAt(r, x, y))) return false;
+  }
+  return true;
+}
+
+function throwTarget(state) {
+  const p = state.player, r = region(state);
+  let best = null, bestD = Infinity;
+  for (const foe of r.foes) {
+    if (foe.hp <= 0) continue;
+    const d = Math.abs(foe.x - p.x) + Math.abs(foe.y - p.y);
+    if (d <= 4 && d < bestD && lineClear(state, foe)) { best = foe; bestD = d; }
+  }
+  return best ? { foe: best, dist: bestD } : null;
 }
 
 function useGearPlan(state) {
@@ -50,7 +111,7 @@ function useGearPlan(state) {
     return { ok: true, label: 'SCATTER SALT', price: 'the shade flees, stunned 2 · costs your turn', run: 'salt-shade' };
   if (carries(state, 'flask') && p.flaskSips > 0 && (p.hp < p.maxHp || p.cold > 0))
     return { ok: true, label: 'SIP THE FLASK',
-      price: `+3 HP, -4 cold · ${p.flaskSips} sip(s) left · foe still acts`, run: 'flask' };
+      price: `+3 HP, -4 cold · ${p.flaskSips} sip(s) left`, run: 'flask' };
   return { ok: false, label: 'USE GEAR', price: 'nothing carried fits this moment', run: null };
 }
 
@@ -60,36 +121,52 @@ export function pricedOptions(state) {
   const near = nearestFoe(state, 4);
   const foe = near && near.foe, d = near && near.dist;
   const def = foe && FOES[foe.type];
-  const intentHit = foe && foe.intent && foe.intent.dmg > 0 &&
-    foe.intent.x === p.x && foe.intent.y === p.y ? foe.intent.dmg : 0;
-  const reply = intentHit ? ` · its telegraphed hit lands: -${intentHit} HP` : ' · no hit telegraphed on you';
+  const inc = incoming(state);
+  const reply = ` · ${replyText(inc)}`;
   const sd = strikeDamage(state);
   const opts = [];
 
-  opts.push(foe && d === 1
-    ? { key: '1', id: 'strike', ok: p.stam >= 1, label: `STRIKE ${def.name}`,
-        price: `${sd} dmg${foe.hp <= sd ? ' — KILLS it, no counter' : ` (foe HP ${foe.hp}→${foe.hp - sd})${reply}`} · -1 stamina` }
-    : { key: '1', id: 'strike', ok: false, label: 'STRIKE', price: 'no foe beside you (bump a foe to strike)' });
+  if (foe && d === 1) {
+    const kills = foe.hp <= sd;
+    const after = incoming(state, kills ? foe : null);
+    opts.push({ key: '1', id: 'strike', ok: p.stam >= 1, label: `STRIKE ${def.name}`,
+      price: kills
+        ? `${sd} dmg — KILLS it${after.sources ? ` · ${replyText(after)}` : ', no counter'} · -1 stamina`
+        : `${sd} dmg (foe HP ${foe.hp}→${foe.hp - sd})${reply} · -1 stamina` });
+  } else opts.push({ key: '1', id: 'strike', ok: false, label: 'STRIKE', price: 'no foe beside you (bump a foe to strike)' });
 
   if (foe && d === 1) {
     const out = shoveOutcome(state, foe);
+    const after = incoming(state, foe); // shoved foe's blow is spent
     opts.push({ key: '2', id: 'shove', ok: p.stam >= 2, label: `SHOVE ${def.name}`,
-      price: `${out.text} · -2 stamina` });
+      price: `${out.text}${after.sources ? ` · ${replyText(after)}` : ''} · -2 stamina` });
   } else opts.push({ key: '2', id: 'shove', ok: false, label: 'SHOVE', price: 'needs a foe beside you — terrain is the weapon' });
 
-  opts.push(foe && d <= 4 && p.stones > 0
-    ? { key: '3', id: 'throw', ok: true, label: `THROW STONE at ${def.name}`,
-        price: `safe 2 dmg from ${d} tile(s) · stones ${p.stones}→${p.stones - 1}${reply}` }
+  const thrown = throwTarget(state);
+  opts.push(thrown && p.stones > 0
+    ? { key: '3', id: 'throw', ok: true, label: `THROW STONE at ${FOES[thrown.foe.type].name}`,
+        price: `2 dmg from ${thrown.dist} tile(s), no stamina · stones ${p.stones}→${p.stones - 1}${reply}` }
     : { key: '3', id: 'throw', ok: false, label: 'THROW STONE',
-        price: p.stones <= 0 ? 'no stones — gather from piles (o)' : 'no foe within 4 tiles' });
+        price: p.stones <= 0 ? 'no stones — gather from piles (o)'
+          : foe && d <= 4 ? 'no clear line — rock between you and it'
+          : 'no foe within 4 tiles' });
 
   opts.push({ key: '4', id: 'brace', ok: true, label: 'BRACE',
-    price: intentHit
-      ? `halve the telegraphed ${intentHit} HP hit → ${Math.floor(intentHit / 2)} · +1 cold · +1 stamina`
-      : 'halve the next hit · +1 cold · +1 stamina' });
+    price: inc.hp > 0
+      ? `halve the telegraphed ${inc.hp} HP hit${inc.sources > 1 && inc.chill === 0 ? 's' : ''} → ${inc.bracedHp}` +
+        `${inc.chill ? ` · chill still +${inc.chill} cold` : ''} · +1 cold · +1 stamina`
+      : inc.chill > 0
+        ? `halves HP hits only — shade chill still +${inc.chill} cold · +1 cold · +1 stamina`
+        : 'halve the next hit · +1 cold · +1 stamina' });
 
   const plan = useGearPlan(state);
-  opts.push({ key: '5', id: 'use', ok: plan.ok, label: plan.label, price: plan.price });
+  if (plan.ok) {
+    // Bell/salt spend the target foe's turn; flask and salt-on-idol do not.
+    const spendsTarget = plan.run === 'bell' || plan.run === 'salt-shade';
+    const after = incoming(state, spendsTarget ? nearestFoe(state, 3)?.foe : null);
+    opts.push({ key: '5', id: 'use', ok: true, label: plan.label,
+      price: `${plan.price} · ${replyText(after)}` });
+  } else opts.push({ key: '5', id: 'use', ok: false, label: plan.label, price: plan.price });
 
   opts.push({ key: '6', id: 'wait', ok: true, label: 'WAIT / BREATHE',
     price: `+2 stamina · +1 cold${reply}` });
@@ -119,6 +196,7 @@ function foeAt(state, x, y) {
 
 export function performAction(state, id) {
   if (state.outcome) return;
+  state.swapArm = null;
   const p = state.player, r = region(state);
   const near = nearestFoe(state, 4);
   const foe = near && near.foe;
@@ -135,6 +213,9 @@ export function performAction(state, id) {
     else if (out.kind === 'rock') { foe.stun = Math.max(foe.stun, 1); damageFoe(state, foe, 2, 'breaks on the rock'); }
     else {
       foe.x = b.x; foe.y = b.y;
+      // A plain push spends the foe's telegraphed blow, as quoted:
+      // it was aimed from where it stood, and it no longer stands there.
+      if (out.kind === 'push') foe.intent = null;
       if (out.kind === 'scree') foe.stun = Math.max(foe.stun, 2);
       if (out.kind === 'ice') {
         foe.stun = Math.max(foe.stun, 1);
@@ -143,11 +224,12 @@ export function performAction(state, id) {
       }
       if (out.kind === 'water') { foe.stun = Math.max(foe.stun, 1); damageFoe(state, foe, 3, 'drowns in meltwater'); }
     }
-  } else if (id === 'throw' && foe && near.dist <= 4 && p.stones > 0) {
+  } else if (id === 'throw' && throwTarget(state) && p.stones > 0) {
+    const target = throwTarget(state).foe;
     p.stones--;
     state.stats.throws++;
-    log(state, `Stone thrown from safety (${p.stones} left).`);
-    damageFoe(state, foe, 2, 'falls to a thrown stone');
+    log(state, `Stone thrown at ${FOES[target.type].name} (${p.stones} left).`);
+    damageFoe(state, target, 2, 'falls to a thrown stone');
   } else if (id === 'brace') {
     p.braced = true;
     p.cold = Math.min(12, p.cold + 1);
@@ -186,6 +268,7 @@ export function performAction(state, id) {
 
 export function movePlayer(state, dx, dy) {
   if (state.outcome) return;
+  state.swapArm = null;
   const p = state.player, r = region(state);
   const nx = p.x + dx, ny = p.y + dy;
   const foe = foeAt(state, nx, ny);
@@ -240,6 +323,9 @@ function stepOnto(state, nx, ny, dx, dy) {
     log(state, `Region ${state.regionIdx + 1}/9: ${nr.name}. Wind blows ${nr.wind > 0 ? 'EAST →' : '← WEST'}.`);
     if (state.phase === 'return' && nr.changed.length)
       log(state, `Changed here: ${nr.changed.join('; ')}.`);
+    // Arrival turn: this region's foes show their intent but do not
+    // execute it — you cannot be hit by a telegraph you never saw.
+    state.justEntered = true;
     refreshIntents(state);
     return;
   }
@@ -254,8 +340,11 @@ function stepOnto(state, nx, ny, dx, dy) {
     log(state, `Gathered stones (o): you carry ${p.stones}.`);
   }
   if (ch === 'F') {
+    // Warmth once, then it burns low: spend it now or save it for the
+    // way home — stepping on and off cannot farm the cold away.
     p.cold = Math.max(0, p.cold - 3);
-    log(state, 'A shepherd hearth (F): -3 cold while you stand here.');
+    setTile(r, nx, ny, '.');
+    log(state, 'A shepherd hearth (F): -3 cold, then it burns low behind you.');
   }
   if (ch === '~') {
     p.cold = Math.min(12, p.cold + 2);
@@ -271,17 +360,25 @@ function stepOnto(state, nx, ny, dx, dy) {
     let slid = 0;
     while (tileAt(r, p.x, p.y) === '=') {
       const tx = p.x + dx, ty = p.y + dy;
-      if (!playerPassable(state, r, tx, ty) || foeAt(state, tx, ty)) break;
+      // Exits, home and quest tiles catch your boots: a slide never
+      // dumps you standing on one without its effect firing.
+      if (!playerPassable(state, r, tx, ty) || foeAt(state, tx, ty) ||
+          '><H!&'.includes(tileAt(r, tx, ty))) break;
       p.x = tx; p.y = ty; slid++;
       if (tileAt(r, p.x, p.y) === '~') { p.cold = Math.min(12, p.cold + 2); log(state, 'The slide ends in meltwater: +2 cold.'); }
     }
     if (slid) log(state, `ICE (=): you slide ${slid} tile(s). Crampons would have held.`);
   }
   const item = r.items.find((it) => it.x === p.x && it.y === p.y);
-  if (item) log(state, `Here: ${GEAR[item.gear].name} — ${GEAR[item.gear].short}. Press g to take/swap (carry 3).`);
+  if (item) log(state, `Here: ${GEAR[item.gear].name} — ${GEAR[item.gear].short}. ` +
+    (p.gear.length < 3 ? 'Press g to take it (carry 3).'
+      : 'Hands full: g chooses what to leave, G confirms the swap.'));
 }
 
-export function pickupGear(state) {
+// Taking gear with full hands is the game's central decision, so the
+// player chooses what to leave: g cycles the piece to drop (no turn
+// spent), G confirms the swap. Moving or acting cancels the choice.
+export function pickupGear(state, confirm = false) {
   if (state.outcome) return;
   const p = state.player, r = region(state);
   const idx = r.items.findIndex((it) => it.x === p.x && it.y === p.y);
@@ -291,15 +388,30 @@ export function pickupGear(state) {
   if (p.gear.length < 3) {
     p.gear.push(item.gear);
     r.items.splice(idx, 1);
+    state.swapArm = null;
     log(state, `Took ${GEAR[item.gear].name} (${p.gear.length}/3). ${GEAR[item.gear].short}.`);
-  } else {
-    const dropped = p.gear.shift();
-    p.gear.push(item.gear);
-    r.items[idx] = { x: p.x, y: p.y, gear: dropped };
-    state.stats.gearSwaps++;
-    log(state, `SWAP: left ${GEAR[dropped].name} here, took ${GEAR[item.gear].name}. Every choice is a price.`);
+    endTurn(state);
+    return;
   }
-  endTurn(state);
+  const arm = state.swapArm;
+  const armedHere = arm && arm.x === p.x && arm.y === p.y && arm.gear === item.gear &&
+    p.gear.includes(arm.drop);
+  if (confirm && armedHere) {
+    p.gear = p.gear.filter((g) => g !== arm.drop);
+    p.gear.push(item.gear);
+    r.items[idx] = { x: p.x, y: p.y, gear: arm.drop };
+    state.stats.gearSwaps++;
+    state.swapArm = null;
+    log(state, `SWAP: left ${GEAR[arm.drop].name} here, took ${GEAR[item.gear].name}. Every choice is a price.`);
+    endTurn(state);
+    return;
+  }
+  const drop = armedHere
+    ? p.gear[(p.gear.indexOf(arm.drop) + 1) % p.gear.length]
+    : p.gear[0];
+  state.swapArm = { x: p.x, y: p.y, gear: item.gear, drop };
+  log(state, `SWAP? Take ${GEAR[item.gear].name}, leave ${GEAR[drop].name} here — ` +
+    'g chooses another piece to leave, G confirms. No turn spent yet.');
 }
 
 export function endTurn(state) {
@@ -307,12 +419,16 @@ export function endTurn(state) {
   const p = state.player, r = region(state);
   state.turn++;
 
-  // Foes keep their telegraphed promises.
-  for (const foe of r.foes) {
-    if (foe.hp <= 0) continue;
-    for (const line of executeIntent(state, r, foe)) log(state, line);
-    if (p.hp <= 0) break;
+  // Foes keep their telegraphed promises — except on the arrival
+  // turn in a new region, when you have not seen the telegraph yet.
+  if (!state.justEntered) {
+    for (const foe of r.foes) {
+      if (foe.hp <= 0) continue;
+      for (const line of executeIntent(state, r, foe)) log(state, line);
+      if (p.hp <= 0) break;
+    }
   }
+  state.justEntered = false;
   p.braced = false;
 
   // Wind gust every third turn, direction shown in the panel.
@@ -333,14 +449,17 @@ export function endTurn(state) {
     }
   }
 
-  // Cold is the slow price of the whole crossing (~450 turns there and
-  // back); a lantern halves it, hearths and the flask buy it back.
-  const coldEvery = carries(state, 'lantern') ? 50 : 25;
+  // Cold is the slow price of the whole crossing (~420 turns of pure
+  // walking there and back, more with fights and detours). At one
+  // tick per 40 turns a gearless crossing ends near cold 10 — tight,
+  // survivable with hearths/flask, comfortable with a lantern (half
+  // rate). Faster than this and cold alone kills perfect play.
+  const coldEvery = carries(state, 'lantern') ? 80 : 40;
   if (state.turn % coldEvery === 0) {
     p.cold = Math.min(12, p.cold + 1);
     log(state, `The cold deepens: ${p.cold}/12.${carries(state, 'lantern') ? ' Your lantern slows it.' : ''}`);
   }
-  if (p.cold >= 8 && p.hp > 0) {
+  if (p.cold >= 8 && p.hp > 0 && state.turn % 2 === 0) {
     p.hp -= 1;
     log(state, 'Deep cold gnaws: -1 HP. Find warmth (F, flask) or hurry.');
     state.cause = `frozen on the pass in region ${r.idx + 1}, ${r.name}`;

@@ -58,7 +58,7 @@ function shotPass(state) {
   state.log = [
     'Region 2/9: The Listening Stones.',
     `The high-lane gate wants gear you do not carry. The low lane is the other price.`,
-    'Gear glints green. Carry 3 of 7 — press g to take or swap.',
+    'Gear glints green. Carry 3 of 7 — g chooses what to leave, G confirms.',
   ];
   refreshIntents(state);
 }
