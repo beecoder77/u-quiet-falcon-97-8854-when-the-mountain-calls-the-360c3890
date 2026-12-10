@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Toll of the Pass — When the Mountain Calls</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="title">THE TOLL OF THE PASS</div>
+  <div class="tagline">When the Mountain Calls · an ASCII roguelike where <b>every step is priced</b></div>
+</header>
+<div id="banner"></div>
+<nav id="strip" aria-label="Nine regions of the pass"></nav>
+<main>
+  <section class="left">
+    <pre id="map" aria-label="Current region"></pre>
+    <div class="legend">@ you · W/g/L/s/B foes · <span class="lg-scree">, scree</span> ·
+      <span class="lg-ice">= ice</span> · <span class="lg-water">~ meltwater</span> ·
+      <span class="lg-chasm">O chasm</span> · <span class="lg-gate">+ gate</span> ·
+      <span class="lg-gear">green = gear</span> · F hearth · o stones · &lt; &gt; exits · H home</div>
+    <div id="log"></div>
+  </section>
+  <aside id="panel"></aside>
+</main>
+<section id="actions"></section>
+<footer>
+  <span>Keys: arrows/WASD/vi move+bump · 1–6 priced actions · g gear · ? help · r new seed · ?seed= in URL</span>
+  <span class="credit">Art: original ASCII glyphs drawn in code — no external asset pack.</span>
+</footer>
+<div id="overlay"></div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
